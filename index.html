@@ -1,0 +1,67 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
+<title>Azulay Residence · walkthrough</title>
+<style>
+html,body{margin:0;height:100%;background:#e9e6df;font:15px/1.45 Arial,sans-serif;color:#263e34}
+.wrap{min-height:100%;display:flex;align-items:center;justify-content:center;padding:20px;box-sizing:border-box}
+.card{width:min(360px,100%);background:#fcfaf5;border:1px solid #d9d6ca;border-radius:14px;padding:26px 24px;box-shadow:0 8px 25px #332d2318}
+h1{font:normal 26px/1.15 Georgia,serif;margin:0 0 4px}p{margin:0 0 16px;color:#676d61;font-size:13px}
+label{display:block;font-size:12px;font-weight:600;letter-spacing:.4px;color:#576154;margin-bottom:6px}
+input{width:100%;box-sizing:border-box;font:inherit;padding:10px 11px;border:1px solid #abb2a1;border-radius:8px;background:#fff;color:#263e34}
+button{margin-top:12px;width:100%;font:inherit;font-weight:600;padding:10px;border:0;border-radius:8px;background:#294638;color:#f4edda;cursor:pointer}
+button:disabled{opacity:.6;cursor:default}#msg{min-height:20px;margin-top:10px;font-size:13px;color:#676d61}#msg.err{color:#a4452a}
+/* while a password is being checked or the model loads, only the loading state is shown */
+.busyBox{display:none;padding:6px 0 2px}html.busy .ask{display:none}html.busy .busyBox{display:block}
+.spin{width:30px;height:30px;border-radius:50%;border:3px solid #d9d6ca;border-top-color:#294638;animation:spin 1s linear infinite;margin:8px 0 12px}
+@keyframes spin{to{transform:rotate(360deg)}}
+#busyMsg{font-size:13px;color:#576154;margin-bottom:8px}.bar{height:6px;border-radius:3px;background:#e4e2d8;overflow:hidden}.bar i{display:block;height:100%;width:0;background:#294638;transition:width .2s}
+</style>
+<script>/* a password in the link (or one already used in this tab): start in the loading state, never show the form */
+try{if(/(^|[#&])pw=/.test(location.hash)||sessionStorage.getItem('azulay-pw'))document.documentElement.classList.add('busy');}catch(e){}</script>
+</head><body><div class="wrap"><form class="card" id="f" autocomplete="off">
+<h1>Azulay Residence</h1>
+<div class="ask"><p>This walkthrough is private. Enter the password to open it.</p>
+<label for="pw">Password</label><input id="pw" type="password" autofocus autocomplete="current-password">
+<button id="go" type="submit">Open</button><div id="msg" role="alert"></div></div>
+<div class="busyBox" role="status" aria-live="polite"><div class="spin" aria-hidden="true"></div><div id="busyMsg">Loading the model…</div><div class="bar"><i id="barFill"></i></div></div>
+</form></div>
+<script>
+(()=>{
+const ITER=600000,root=document.documentElement,f=document.getElementById('f'),pw=document.getElementById('pw'),go=document.getElementById('go'),
+  msg=document.getElementById('msg'),busyMsg=document.getElementById('busyMsg'),barFill=document.getElementById('barFill');
+const say=(t,err)=>{msg.textContent=t;msg.className=err?'err':'';};
+const busy=on=>{root.classList.toggle('busy',on);go.disabled=on;};
+// download the encrypted model right away, with progress
+let data=null,got=0,total=0,stage='load';
+const progress=()=>{if(stage!=='load')return;const pc=total?Math.min(100,Math.round(got/total*100)):0;
+  busyMsg.textContent='Loading the model…'+(!got?'':total?' '+pc+'%':' '+(got/1e6).toFixed(1)+' MB');barFill.style.width=(total?pc:Math.min(95,got/2.1e5))+'%';};
+const loading=(async()=>{const r=await fetch('walkthrough.enc');if(!r.ok)throw new Error(r.status);total=+r.headers.get('content-length')||0;
+  if(!r.body||!r.body.getReader){data=new Uint8Array(await r.arrayBuffer());got=data.length;progress();return;}
+  const rd=r.body.getReader(),parts=[];for(;;){const {done,value}=await rd.read();if(done)break;parts.push(value);got+=value.length;progress();}
+  data=new Uint8Array(got);let o=0;for(const part of parts){data.set(part,o);o+=part.length;}})();
+loading.catch(()=>{});
+async function open(password,fromLink){
+  busy(true);stage='load';progress();
+  try{await loading;}catch(e){busy(false);say('Could not load the model. Check the connection and reload.',true);return false;}
+  stage='unlock';busyMsg.textContent='Unlocking…';barFill.style.width='100%';
+  try{
+    const salt=data.slice(0,16),iv=data.slice(16,28),body=data.slice(28);
+    const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveKey']);
+    const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:ITER,hash:'SHA-256'},base,{name:'AES-GCM',length:256},false,['decrypt']);
+    const html=new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv},key,body));
+    busyMsg.textContent='Opening the walkthrough…';
+    try{sessionStorage.setItem('azulay-pw',password);}catch(e){}
+    if(/(^|[#&])pw=/.test(location.hash))history.replaceState(null,'',location.pathname+location.search);   // keep the password out of the address bar
+    await new Promise(r=>setTimeout(r,30));   // let the message paint before the page is replaced
+    data=null;document.open();document.write(html);document.close();return true;
+  }catch(e){
+    try{sessionStorage.removeItem('azulay-pw');}catch(_){}
+    busy(false);say(fromLink?'The password in this link is not correct. Enter the password:':'Wrong password.',true);pw.focus();pw.select();return false;}
+}
+f.onsubmit=e=>{e.preventDefault();if(pw.value)open(pw.value,false);};
+const fromHash=()=>{const m=location.hash.match(/(?:^#|&)pw=([^&]+)/);return m?decodeURIComponent(m[1]):null;};
+const saved=(()=>{try{return sessionStorage.getItem('azulay-pw');}catch(e){return null;}})();
+window.addEventListener('hashchange',()=>{const h=fromHash();if(h)open(h,true);});
+if(fromHash())open(fromHash(),true);else if(saved)open(saved,true);
+})();
+</script></body></html>
